@@ -1,4 +1,5 @@
 import { isValidObjectId } from 'mongoose';
+import { env } from '../config/env';
 import { AppError } from '../shared/appErrors';
 import type { CartRepository } from '../repositories/cart.repository';
 import type { ProductRepository } from '../repositories/product.repository';
@@ -93,13 +94,31 @@ export class OrderService {
     if (!isValidObjectId(orderId)) {
       throw new AppError('Order not found', 404);
     }
-    const changed = await this.orders.changeStatusIf(orderId, 'paid', 'delivered')
+    const changed = await this.orders.changeStatusIf(orderId, 'paid', 'delivered');
     if (!changed) {
-      throw new AppError('Only paid orders can be marked as delivered', 409);
+      throw new AppError('Only paid orders can be delivered', 409);
     }
     return this.orders.findById(orderId);
   }
 
+  // An order nobody pays for would keep the food "reserved" forever. After ORDER_EXPIRY_MINUTES we cancel it
+  // and give the stock back. (Like a restaurant table held for 30 minutes, then given to the next guest.)
+  async expireStale(): Promise<number> {
+    const cutoff = new Date(Date.now() - env.ORDER_EXPIRY_MINUTES * 60 * 1000);
+    const stale = await this.orders.findStalePending(cutoff);
+
+    let expired = 0;
+    for (const order of stale) {
+      // Only if it is STILL waiting. If the customer paid a second ago, this changes nothing.
+      const changed = await this.orders.changeStatusIf(String(order._id), 'pending_payment', 'expired');
+      if (!changed) continue;
+      await this.restock(order.items.map((item) => ({ productId: String(item.product), quantity: item.quantity })));
+      expired++;
+    }
+    return expired;
+  }
+
+  // Put stock back.
   private async restock(items: Reserved[]) {
     for (const item of items) {
       await this.products.releaseStock(item.productId, item.quantity);
