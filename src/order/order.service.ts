@@ -94,3 +94,15 @@ export class OrderService {
       throw new AppError('Order not found', 404);
     }
     const changed = await this.orders.changeStatusIf(orderId, 'paid', 'delivered')
+    if (!changed) {
+      throw new AppError('Only paid orders can be marked as delivered', 409);
+    }
+    return this.orders.findById(orderId);
+  }
+
+  private async restock(items: Reserved[]) {
+    for (const item of items) {
+      await this.products.releaseStock(item.productId, item.quantity);
+    }
+  }
+}
